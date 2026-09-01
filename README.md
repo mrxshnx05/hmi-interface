@@ -34,4 +34,19 @@ The interface also accepts `inputVoltage`, `measuredCurrent`, `tripped`, and `tr
 
 For HTTP firmware, enter `http://<ESP32-IP>` instead. The ESP32 must return the same JSON object from `GET /telemetry` and accept the command object at `POST /command`. The browser polls `/telemetry` locally every 1.8 seconds.
 
+## Arduino Uno USB cable
+
+Use Chrome or Edge on the laptop, connect the Uno with a USB data cable, and select **Connect Arduino USB**. The Uno must print one JSON object per line over `Serial` at `115200` baud:
+
+```cpp
+Serial.println(F("{\"voltage\":230.4,\"current\":4.82,\"powerFactor\":0.96,\"trip\":false,\"tripTimeMs\":38}"));
+```
+
+The HMI sends trip commands as one JSON object per line on the same serial connection:
+
+```text
+{"command":"trip"}
+{"command":"reset"}
+```
+
 The trip button stays disabled while the WebSocket is disconnected.

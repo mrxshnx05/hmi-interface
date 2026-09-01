@@ -20,12 +20,29 @@ function normalizeEndpoint(value) {
 function App() {
   const socketRef = useRef(null)
   const pollRef = useRef(null)
+  const serialRef = useRef(null)
+  const serialReaderRef = useRef(null)
+  const serialBufferRef = useRef('')
   const [endpoint, setEndpoint] = useState(getSavedEndpoint)
   const [connectionState, setConnectionState] = useState('offline')
   const [connectionMessage, setConnectionMessage] = useState('Enter the ESP32 WiFi address to connect.')
+  const [demoMode, setDemoMode] = useState(false)
+  const [serialState, setSerialState] = useState('offline')
   const [telemetry, setTelemetry] = useState({ voltage: null, current: null, powerFactor: null, trip: null, tripTimeMs: null })
   const [history, setHistory] = useState([])
   const [events, setEvents] = useState([])
+
+  const receiveTelemetry = (data, source = 'ESP32 / WiFi') => {
+    try {
+      const packet = typeof data === 'string' ? JSON.parse(data) : data
+      const next = { voltage: packet.voltage ?? packet.inputVoltage ?? null, current: packet.current ?? packet.measuredCurrent ?? null, powerFactor: packet.powerFactor ?? null, trip: packet.trip ?? packet.tripped ?? null, tripTimeMs: packet.tripTimeMs ?? packet.tripTime ?? null }
+      setTelemetry(next)
+      if (next.voltage !== null) setHistory((items) => [...items, { value: Number(next.voltage), time: new Date() }].slice(-60))
+      setEvents((items) => [{ time: new Date(), message: 'Telemetry packet received', source }, ...items].slice(0, 8))
+    } catch {
+      setEvents((items) => [{ time: new Date(), message: 'Invalid telemetry packet', source }, ...items].slice(0, 8))
+    }
+  }
 
   const connect = () => {
     const target = normalizeEndpoint(endpoint)
@@ -40,24 +57,6 @@ function App() {
     localStorage.setItem('esp32Endpoint', target)
     setConnectionState('connecting')
     setConnectionMessage(`Connecting to ${target}`)
-
-    const receiveTelemetry = (data) => {
-      try {
-        const packet = typeof data === 'string' ? JSON.parse(data) : data
-        const next = {
-          voltage: packet.voltage ?? packet.inputVoltage ?? null,
-          current: packet.current ?? packet.measuredCurrent ?? null,
-          powerFactor: packet.powerFactor ?? null,
-          trip: packet.trip ?? packet.tripped ?? null,
-          tripTimeMs: packet.tripTimeMs ?? packet.tripTime ?? null,
-        }
-        setTelemetry(next)
-        if (next.voltage !== null) setHistory((items) => [...items, { value: Number(next.voltage), time: new Date() }].slice(-60))
-        setEvents((items) => [{ time: new Date(), message: 'Telemetry packet received', source: 'ESP32 / WiFi' }, ...items].slice(0, 8))
-      } catch {
-        setEvents((items) => [{ time: new Date(), message: 'Invalid telemetry packet', source: 'ESP32 / WiFi' }, ...items].slice(0, 8))
-      }
-    }
 
     if (endpoint.startsWith('ws://') || endpoint.startsWith('wss://')) {
       const socket = new WebSocket(target)
@@ -103,17 +102,67 @@ function App() {
     pollRef.current = window.setInterval(pollTelemetry, 1800)
   }
 
+  const connectSerial = async () => {
+    if (!('serial' in navigator)) {
+      setConnectionMessage('USB serial requires Chrome or Edge on the laptop.')
+      return
+    }
+    try {
+      const port = await navigator.serial.requestPort()
+      await port.open({ baudRate: 115200 })
+      serialRef.current = port
+      setSerialState('online')
+      setConnectionMessage('Arduino Uno connected over USB at 115200 baud.')
+      const decoder = new TextDecoderStream()
+      port.readable.pipeTo(decoder.writable)
+      const reader = decoder.readable.getReader()
+      serialReaderRef.current = reader
+      while (true) {
+        const { value, done } = await reader.read()
+        if (done) break
+        serialBufferRef.current += value
+        const lines = serialBufferRef.current.split(/\r?\n/)
+        serialBufferRef.current = lines.pop() || ''
+        lines.filter(Boolean).forEach((line) => receiveTelemetry(line, 'Arduino Uno / USB'))
+      }
+    } catch (error) {
+      setSerialState('offline')
+      setConnectionMessage(error.name === 'NotFoundError' ? 'No Arduino USB port selected.' : 'Arduino USB connection failed. Check the cable and 115200 baud setting.')
+    }
+  }
+
   useEffect(() => {
     if (endpoint) connect()
     return () => {
       socketRef.current?.close()
       window.clearInterval(pollRef.current)
+      serialReaderRef.current?.cancel()
+      serialRef.current?.close()
     }
   }, [])
 
+  useEffect(() => {
+    if (!demoMode) return undefined
+    setConnectionState('online')
+    setConnectionMessage('Demo telemetry enabled. No ESP32 data is being used.')
+    const demoTimer = window.setInterval(() => {
+      const now = Date.now()
+      const demoVoltage = Number((230 + Math.sin(now / 4200) * 1.8).toFixed(1))
+      const demoCurrent = Number((4.8 + Math.sin(now / 3100) * 0.35).toFixed(2))
+      setTelemetry({ voltage: demoVoltage, current: demoCurrent, powerFactor: Number((0.96 + Math.sin(now / 5000) * 0.02).toFixed(2)), trip: false, tripTimeMs: null })
+      setHistory((items) => [...items, { value: demoVoltage, time: new Date() }].slice(-60))
+      setEvents((items) => [{ time: new Date(), message: 'Demo telemetry packet', source: 'HMI demo mode' }, ...items].slice(0, 8))
+    }, 1800)
+    return () => window.clearInterval(demoTimer)
+  }, [demoMode])
+
   const sendTripCommand = async (command) => {
     const message = JSON.stringify({ command })
-    if (socketRef.current?.readyState === WebSocket.OPEN) {
+    if (serialRef.current?.writable) {
+      const writer = serialRef.current.writable.getWriter()
+      await writer.write(`${message}\n`)
+      writer.releaseLock()
+    } else if (socketRef.current?.readyState === WebSocket.OPEN) {
       socketRef.current.send(message)
     } else if (endpoint.startsWith('http://') || endpoint.startsWith('https://')) {
       try {
@@ -133,10 +182,10 @@ function App() {
     <main className="shell">
       <header className="topbar">
         <div className="brand-lockup"><div className="brand-mark">HMI</div><div><p className="eyebrow">HMI INTERFACE</p><h1>Electrical monitor <span>/ ESP32</span></h1></div></div>
-        <div className="top-actions"><div className="connection"><i className={`${connectionState}-dot`} /><span>{connectionState === 'online' ? 'ESP32 ONLINE' : connectionState === 'connecting' ? 'CONNECTING' : 'ESP32 OFFLINE'}</span></div><button className="outline-button" type="button" onClick={connect}>{connectionState === 'online' ? 'Reconnect' : 'Connect'}</button></div>
+        <div className="top-actions"><div className="connection"><i className={`${demoMode ? 'connecting' : serialState === 'online' ? 'online' : connectionState}-dot`} /><span>{demoMode ? 'DEMO MODE' : serialState === 'online' ? 'ARDUINO USB' : connectionState === 'online' ? 'ESP32 WIFI' : connectionState === 'connecting' ? 'CONNECTING' : 'OFFLINE'}</span></div><button className="outline-button" type="button" onClick={connect}>{connectionState === 'online' ? 'Reconnect WiFi' : 'Connect WiFi'}</button></div>
       </header>
       <section className="content">
-        <div className="connection-bar"><label htmlFor="endpoint">ESP32 LOCAL WIFI ENDPOINT</label><input id="endpoint" value={endpoint} onChange={(event) => setEndpoint(event.target.value)} placeholder="192.168.4.1 or ws://192.168.4.1:81" /><button className="outline-button" type="button" onClick={connect}>Connect</button><p className="connection-message">{connectionMessage}</p></div>
+        <div className="connection-bar"><label htmlFor="endpoint">ESP32 LOCAL WIFI</label><input id="endpoint" value={endpoint} disabled={demoMode} onChange={(event) => setEndpoint(event.target.value)} placeholder="192.168.4.1 or ws://192.168.4.1:81" /><button className="outline-button" type="button" disabled={demoMode} onClick={connect}>Connect WiFi</button><button className="serial-button" type="button" disabled={demoMode || serialState === 'online'} onClick={connectSerial}>{serialState === 'online' ? 'Arduino USB connected' : 'Connect Arduino USB'}</button><button className={demoMode ? 'demo-button active' : 'demo-button'} type="button" onClick={() => { setDemoMode((value) => !value); setTelemetry({ voltage: null, current: null, powerFactor: null, trip: null, tripTimeMs: null }); setHistory([]); setEvents([]); }}> {demoMode ? 'Exit demo mode' : 'Show sample values'} </button><p className="connection-message">{connectionMessage}</p></div>
         <div className="page-heading"><div><p className="eyebrow">LIVE CONTROL ROOM</p><h2>System overview</h2></div><p className="last-sync">{connectionState === 'online' ? 'Receiving live telemetry' : 'Waiting for ESP32 telemetry'}</p></div>
         <div className="metrics-grid">
           <article className="metric-card"><div className="card-label"><span>INPUT VOLTAGE</span><b className="live-pill">{connectionState === 'online' ? 'LIVE' : 'NO DATA'}</b></div><div className="metric-value">{formatValue(telemetry.voltage, ' V')}</div><div className="metric-foot"><span className="stable">ESP32 input</span><span>Awaiting packet</span></div></article>
@@ -149,7 +198,7 @@ function App() {
         </div>
         <section className="event-section"><div className="section-title"><div><p className="eyebrow">EVENT LOG</p><h3>Recent activity</h3></div></div><div className="event-table"><div className="event-row header-row"><span>TIME</span><span>EVENT</span><span>SOURCE</span><span>STATUS</span></div>{events.length ? events.map((event, index) => <div className="event-row" key={`${event.time.toISOString()}-${index}`}><span>{event.time.toLocaleTimeString()}</span><span><i className="event-icon info">i</i>{event.message}</span><span>{event.source}</span><b className="ok-text">Received</b></div>) : <div className="empty-events">No events received from ESP32.</div>}</div></section>
       </section>
-      <footer><span>HMI INTERFACE</span><span>{connectionState === 'online' ? 'WebSocket connected' : 'WebSocket disconnected'} <i className="footer-dot" /> Hardware data only</span></footer>
+      <footer><span>HMI INTERFACE</span><span>{demoMode ? 'Sample values enabled' : serialState === 'online' ? 'Arduino connected over USB' : connectionState === 'online' ? 'ESP32 connected over local WiFi' : 'Hardware disconnected'} <i className="footer-dot" /> {demoMode ? 'No hardware data' : 'Hardware data only'}</span></footer>
     </main>
   )
 }

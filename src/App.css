@@ -20,6 +20,8 @@
 .connection-bar input { min-width:0;flex:1;border:1px solid #d4dfd7;border-radius:3px;background:#fff;color:#52645b;padding:8px 10px;font:12px 'Trebuchet MS';outline:none; }
 .connection-bar input:focus { border-color:#8db39b;box-shadow:0 0 0 2px #e3f1e8; }
 .connection-message { flex:1 1 180px;margin:0;color:#8b9992;font-size:10px;line-height:1.35; }
+.serial-button { border:1px solid #b9cec2;border-radius:3px;background:#edf6f0;color:#27764f;padding:8px 12px;cursor:pointer;font-size:10px;font-weight:700;letter-spacing:.3px;white-space:nowrap; }.serial-button:hover { background:#dcefe3; }.serial-button:disabled { opacity:.55;cursor:not-allowed; }
+.demo-button { border:1px solid #d8c89f;border-radius:3px;background:#fffaf0;color:#9c7522;padding:8px 12px;cursor:pointer;font-size:10px;font-weight:700;letter-spacing:.3px;white-space:nowrap; }.demo-button:hover,.demo-button.active { background:#f5e8c6;color:#7c5d18; }.demo-button.active { border-color:#c99f42; }
 .empty-chart { fill:#a6b0aa;font:11px 'Trebuchet MS'; }
 .empty-events { padding:18px 0;color:#a0aca5;font-size:11px;text-align:center; }
-@media (max-width:760px) { .connection-bar { align-items:stretch;flex-direction:column;margin-bottom:26px; }.connection-bar .outline-button { align-self:flex-start; }.connection-message { flex-basis:auto; } }
+@media (max-width:760px) { .connection-bar { align-items:stretch;flex-direction:column;margin-bottom:26px; }.connection-bar .outline-button,.connection-bar .demo-button { align-self:flex-start; }.connection-message { flex-basis:auto; } }
