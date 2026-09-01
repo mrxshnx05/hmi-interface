@@ -32,4 +32,6 @@ The interface also accepts `inputVoltage`, `measuredCurrent`, `tripped`, and `tr
 { "command": "reset" }
 ```
 
+For HTTP firmware, enter `http://<ESP32-IP>` instead. The ESP32 must return the same JSON object from `GET /telemetry` and accept the command object at `POST /command`. The browser polls `/telemetry` locally every 1.8 seconds.
+
 The trip button stays disabled while the WebSocket is disconnected.

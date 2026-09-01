@@ -19,6 +19,7 @@
 .connection-bar label { color:#82918a;font:700 9px 'Arial Narrow',sans-serif;letter-spacing:1.1px;white-space:nowrap; }
 .connection-bar input { min-width:0;flex:1;border:1px solid #d4dfd7;border-radius:3px;background:#fff;color:#52645b;padding:8px 10px;font:12px 'Trebuchet MS';outline:none; }
 .connection-bar input:focus { border-color:#8db39b;box-shadow:0 0 0 2px #e3f1e8; }
+.connection-message { flex:1 1 180px;margin:0;color:#8b9992;font-size:10px;line-height:1.35; }
 .empty-chart { fill:#a6b0aa;font:11px 'Trebuchet MS'; }
 .empty-events { padding:18px 0;color:#a0aca5;font-size:11px;text-align:center; }
-@media (max-width:760px) { .connection-bar { align-items:stretch;flex-direction:column;margin-bottom:26px; }.connection-bar .outline-button { align-self:flex-start; } }
+@media (max-width:760px) { .connection-bar { align-items:stretch;flex-direction:column;margin-bottom:26px; }.connection-bar .outline-button { align-self:flex-start; }.connection-message { flex-basis:auto; } }

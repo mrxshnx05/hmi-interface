@@ -5,29 +5,45 @@ function formatValue(value, unit = '') {
   return value === null || value === undefined ? '--' : `${value}${unit}`
 }
 
+function getSavedEndpoint() {
+  const saved = localStorage.getItem('esp32Endpoint') || ''
+  return /localhost|127\.0\.0\.1/.test(saved) ? '' : saved
+}
+
+function normalizeEndpoint(value) {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  if (/^(ws|wss|http|https):\/\//.test(trimmed)) return trimmed
+  return `ws://${trimmed}:81`
+}
+
 function App() {
   const socketRef = useRef(null)
-  const [endpoint, setEndpoint] = useState(() => localStorage.getItem('esp32Endpoint') || '')
+  const pollRef = useRef(null)
+  const [endpoint, setEndpoint] = useState(getSavedEndpoint)
   const [connectionState, setConnectionState] = useState('offline')
+  const [connectionMessage, setConnectionMessage] = useState('Enter the ESP32 WiFi address to connect.')
   const [telemetry, setTelemetry] = useState({ voltage: null, current: null, powerFactor: null, trip: null, tripTimeMs: null })
   const [history, setHistory] = useState([])
   const [events, setEvents] = useState([])
 
   const connect = () => {
-    if (!endpoint.trim()) {
+    const target = normalizeEndpoint(endpoint)
+    if (!target) {
       setConnectionState('offline')
+      setConnectionMessage('Enter the ESP32 WiFi address to connect.')
       return
     }
     socketRef.current?.close()
-    localStorage.setItem('esp32Endpoint', endpoint)
+    window.clearInterval(pollRef.current)
+    setEndpoint(target)
+    localStorage.setItem('esp32Endpoint', target)
     setConnectionState('connecting')
-    const socket = new WebSocket(endpoint)
-    socketRef.current = socket
+    setConnectionMessage(`Connecting to ${target}`)
 
-    socket.onopen = () => setConnectionState('online')
-    socket.onmessage = ({ data }) => {
+    const receiveTelemetry = (data) => {
       try {
-        const packet = JSON.parse(data)
+        const packet = typeof data === 'string' ? JSON.parse(data) : data
         const next = {
           voltage: packet.voltage ?? packet.inputVoltage ?? null,
           current: packet.current ?? packet.measuredCurrent ?? null,
@@ -42,14 +58,70 @@ function App() {
         setEvents((items) => [{ time: new Date(), message: 'Invalid telemetry packet', source: 'ESP32 / WiFi' }, ...items].slice(0, 8))
       }
     }
-    socket.onerror = () => setConnectionState('offline')
-    socket.onclose = () => setConnectionState('offline')
+
+    if (endpoint.startsWith('ws://') || endpoint.startsWith('wss://')) {
+      const socket = new WebSocket(target)
+      socketRef.current = socket
+      const timeout = window.setTimeout(() => {
+        if (socket.readyState === WebSocket.CONNECTING) {
+          socket.close()
+          setConnectionState('offline')
+          setConnectionMessage(`No response from ${target}. Check the ESP32 IP and WebSocket port.`)
+        }
+      }, 6000)
+      socket.onopen = () => {
+        window.clearTimeout(timeout)
+        setConnectionState('online')
+        setConnectionMessage(`Connected directly to ${target}`)
+      }
+      socket.onmessage = ({ data }) => receiveTelemetry(data)
+      socket.onerror = () => {
+        window.clearTimeout(timeout)
+        setConnectionState('offline')
+        setConnectionMessage(`Cannot reach ${target}. Check that both devices use the same WiFi network.`)
+      }
+      socket.onclose = () => {
+        window.clearTimeout(timeout)
+        setConnectionState('offline')
+      }
+      return
+    }
+
+    const pollTelemetry = async () => {
+      try {
+        const response = await fetch(`${target.replace(/\/$/, '')}/telemetry`, { cache: 'no-store' })
+        if (!response.ok) throw new Error('Telemetry request failed')
+        receiveTelemetry(await response.json())
+        setConnectionState('online')
+        setConnectionMessage(`Connected directly to ${target}`)
+      } catch {
+        setConnectionState('offline')
+        setConnectionMessage(`Cannot fetch ${target}/telemetry. Check the ESP32 HTTP server and WiFi network.`)
+      }
+    }
+    pollTelemetry()
+    pollRef.current = window.setInterval(pollTelemetry, 1800)
   }
 
-  useEffect(() => () => socketRef.current?.close(), [])
+  useEffect(() => {
+    if (endpoint) connect()
+    return () => {
+      socketRef.current?.close()
+      window.clearInterval(pollRef.current)
+    }
+  }, [])
 
-  const sendTripCommand = (command) => {
-    if (socketRef.current?.readyState === WebSocket.OPEN) socketRef.current.send(JSON.stringify({ command }))
+  const sendTripCommand = async (command) => {
+    const message = JSON.stringify({ command })
+    if (socketRef.current?.readyState === WebSocket.OPEN) {
+      socketRef.current.send(message)
+    } else if (endpoint.startsWith('http://') || endpoint.startsWith('https://')) {
+      try {
+        await fetch(`${endpoint.replace(/\/$/, '')}/command`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: message })
+      } catch {
+        setConnectionState('offline')
+      }
+    }
   }
 
   const isTripped = telemetry.trip === true
@@ -64,7 +136,7 @@ function App() {
         <div className="top-actions"><div className="connection"><i className={`${connectionState}-dot`} /><span>{connectionState === 'online' ? 'ESP32 ONLINE' : connectionState === 'connecting' ? 'CONNECTING' : 'ESP32 OFFLINE'}</span></div><button className="outline-button" type="button" onClick={connect}>{connectionState === 'online' ? 'Reconnect' : 'Connect'}</button></div>
       </header>
       <section className="content">
-        <div className="connection-bar"><label htmlFor="endpoint">ESP32 WEBSOCKET ENDPOINT</label><input id="endpoint" value={endpoint} onChange={(event) => setEndpoint(event.target.value)} placeholder="ws://&lt;ESP32-IP&gt;:81" /><button className="outline-button" type="button" onClick={connect}>Apply endpoint</button></div>
+        <div className="connection-bar"><label htmlFor="endpoint">ESP32 LOCAL WIFI ENDPOINT</label><input id="endpoint" value={endpoint} onChange={(event) => setEndpoint(event.target.value)} placeholder="192.168.4.1 or ws://192.168.4.1:81" /><button className="outline-button" type="button" onClick={connect}>Connect</button><p className="connection-message">{connectionMessage}</p></div>
         <div className="page-heading"><div><p className="eyebrow">LIVE CONTROL ROOM</p><h2>System overview</h2></div><p className="last-sync">{connectionState === 'online' ? 'Receiving live telemetry' : 'Waiting for ESP32 telemetry'}</p></div>
         <div className="metrics-grid">
           <article className="metric-card"><div className="card-label"><span>INPUT VOLTAGE</span><b className="live-pill">{connectionState === 'online' ? 'LIVE' : 'NO DATA'}</b></div><div className="metric-value">{formatValue(telemetry.voltage, ' V')}</div><div className="metric-foot"><span className="stable">ESP32 input</span><span>Awaiting packet</span></div></article>
